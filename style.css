@@ -74,6 +74,9 @@ h2 { font-size:15px; font-weight:500; color:var(--dim); margin:0 0 8px; }
 #fx { position:fixed; inset:0; pointer-events:none; overflow:hidden; z-index:5; }
 #fx i { position:absolute; left:50%; top:32%; width:5px; height:16px; background:var(--c); border-radius:3px; animation:fly 1s cubic-bezier(.15,.7,.5,1) forwards; }
 
+#help { display:none; grid-template-columns:2fr 1fr; gap:10px; margin-bottom:12px; }
+.stuck #help { display:grid; }
+
 /* 成績 */
 #award { position:relative; width:min(270px,72vw); margin:16px auto 10px; }
 #award svg { display:block; rotate:-90deg; fill:none; stroke-width:14; stroke-linecap:round; }

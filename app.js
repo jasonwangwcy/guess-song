@@ -2,7 +2,8 @@
   const LIMIT = 15;            // 每題秒數
   const MAX = 1000, MIN = 400; // 答對的分數，依速度遞減
   const STREAK = 100;          // 連對加分（每多連一題）
-  const START_WAIT = 6000;     // 等多久沒聲音就請玩家自己點影片
+  const START_WAIT = 3500;     // 等多久沒聲音就顯示播放按鈕
+  const BUFFER_WAIT = 12000;   // 正在緩衝時多等一下
   const $ = (id) => document.getElementById(id);
   const body = document.body;
   const store = {
@@ -42,10 +43,18 @@
     return shuffle([song, ...(same ? [same] : []), ...near].slice(0, 4));
   }
 
-  function startGame() {
+  // 先洗好牌、載好第一首：按下「開始」時直接播放，手機瀏覽器比較不會擋
+  let cued = null;
+  function prepare() {
     const deck = shuffle(songs().filter((s) => !broken.has(s.id)));
     queue = deck.slice(0, count);
     spare = deck.slice(count);
+    cued = queue[0]?.id;
+    if (cued && player?.cueVideoById) player.cueVideoById({ videoId: cued, startSeconds: queue[0].start || 0 });
+  }
+
+  function startGame() {
+    if (!queue.length) return;
     log = []; n = 0; score = 0; streak = 0;
     screen("play");
     ask();
@@ -53,8 +62,8 @@
 
   function ask() {
     const song = queue[n];
-    q = { song, elapsed: 0, done: false, started: false, loadedAt: performance.now() };
-    body.classList.remove("answered", "reveal", "spin");
+    q = { song, elapsed: 0, done: false, started: false, tries: 0, loadedAt: performance.now() };
+    body.classList.remove("answered", "reveal", "spin", "stuck");
     $("msg").textContent = "前奏準備中…";
     $("choices").replaceChildren(...options(song).map((s, i) => {
       const b = document.createElement("button");
@@ -68,7 +77,9 @@
     hud();
     drawTimer();
     // 要在點擊事件裡直接呼叫，手機瀏覽器才肯出聲
-    player.loadVideoById({ videoId: song.id, startSeconds: song.start || 0 });
+    if (cued === song.id) player.playVideo();
+    else player.loadVideoById({ videoId: song.id, startSeconds: song.start || 0 });
+    cued = null;
   }
 
   const lock = (on) => $("choices").querySelectorAll("button").forEach((b) => (b.disabled = on));
@@ -214,10 +225,26 @@
     }));
   }
 
+  // 沒自動播出來時的按鈕：再按一次通常就會播；還是不行就露出影片讓玩家直接點
+  function retry() {
+    if (!q || q.started) return;
+    q.tries++;
+    q.loadedAt = performance.now();
+    body.classList.remove("stuck");
+    $("msg").textContent = "前奏準備中…";
+    player.playVideo();
+  }
+
   function onError(e) {
+    // 首頁預先載入的那首就壞了：換一副牌
+    if (!q && cued && body.dataset.screen === "home" && e.data !== 153) { broken.add(cued); prepare(); return; }
     if (!q || q.done) return;
     console.warn("影片無法播放", q.song.title, q.song.id, "錯誤碼", e.data);
     if (e.data === 153) { $("msg").textContent = "YouTube 不接受直接開檔案，請照 README 用網址開啟。"; return; }
+    swap();
+  }
+
+  function swap() {
     broken.add(q.song.id);
     const sub = spare.pop();
     if (sub) queue[n] = sub; else queue.splice(n, 1);
@@ -236,13 +263,14 @@
     const playing = state === 1 && current;
     body.classList.toggle("spin", playing);
     if (playing) {
-      if (!q.started) { q.started = true; lock(false); body.classList.remove("reveal"); $("msg").textContent = "這是哪首歌？"; }
+      if (!q.started) { q.started = true; lock(false); body.classList.remove("reveal", "stuck"); $("msg").textContent = "這是哪首歌？"; }
       else q.elapsed += dt;
       drawTimer(true);
       if (q.elapsed >= LIMIT) answer(null);
-    } else if (!q.started && now - q.loadedAt > START_WAIT) {
-      body.classList.add("reveal");
-      $("msg").textContent = "瀏覽器擋住了自動播放，請點一下影片開始。";
+    } else if (!q.started && !body.classList.contains("stuck") && now - q.loadedAt > (state === 3 ? BUFFER_WAIT : START_WAIT)) {
+      body.classList.add("stuck");
+      if (q.tries) body.classList.add("reveal");
+      $("msg").textContent = q.tries ? "還是播不出來，請直接點上面的影片，或換一首。" : "瀏覽器擋住了自動播放，按一下就會開始。";
     }
   }, 100);
 
@@ -252,18 +280,20 @@
     const small = document.createElement("small");
     small.textContent = `${window.SONGS.filter(l.match).length} 首`;
     b.append(l.name, small);
-    b.onclick = () => { list = l; store.set("list", l.key); showHome(); };
+    b.onclick = () => { list = l; store.set("list", l.key); showHome(); prepare(); };
     return b;
   }));
-  document.querySelectorAll("[data-n]").forEach((b) => (b.onclick = () => { count = +b.dataset.n; store.set("count", count); showHome(); }));
+  document.querySelectorAll("[data-n]").forEach((b) => (b.onclick = () => { count = +b.dataset.n; store.set("count", count); showHome(); prepare(); }));
   $("start").onclick = startGame;
   $("next").onclick = next;
-  $("quit").onclick = () => { q = null; player.stopVideo(); body.classList.remove("answered", "reveal", "spin"); drawTimer(); showHome(); screen("home"); };
+  $("quit").onclick = () => { q = null; player.stopVideo(); body.classList.remove("answered", "reveal", "spin", "stuck"); drawTimer(); showHome(); screen("home"); prepare(); };
+  $("retry").onclick = retry;
+  $("skip").onclick = () => { if (q && !q.started) swap(); };
   $("share").onclick = async () => {
     const text = `我在「前奏猜歌」${list.name}歌單拿到${$("rank").textContent}：${score} 分，答對 ${log.filter((r) => r.ok).length}／${log.length} 題\n${location.href}`;
     try { await navigator.clipboard.writeText(text); $("share").textContent = "已複製"; } catch { $("share").textContent = "複製失敗"; }
   };
-  $("again").onclick = () => { showHome(); screen("home"); };
+  $("again").onclick = () => { showHome(); screen("home"); prepare(); };
   addEventListener("keydown", (e) => {
     if (body.dataset.screen === "play" && /^[1-4]$/.test(e.key)) $("choices").children[e.key - 1]?.click();
   });
@@ -278,7 +308,7 @@
         width: "100%", height: "100%",
         playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, origin: location.origin },
         events: {
-          onReady() { $("start").disabled = false; $("start").textContent = "開始"; },
+          onReady() { prepare(); $("start").disabled = false; $("start").textContent = "開始"; },
           onStateChange(e) { state = e.data; },
           onError,
         },
