@@ -19,8 +19,13 @@
   const broken = new Set();    // 這次開啟期間播不出來的影片
   let count = store.get("count", 10);
   let list = window.LISTS.find((l) => l.key === store.get("list", "jay")) || window.LISTS[0];
-  const songs = () => window.SONGS.filter(list.match);
-  const bestKey = () => `${list.key}-${count}`;
+  let mode = store.get("mode", "title"); // title 猜歌名、lyric 猜歌詞
+  const lyric = () => mode === "lyric";
+  let durs = store.get("durs", {});      // 影片實際長度，播過一次就記得，下次直接挑對的歌詞時間
+  const fits = (id, d) => !durs[id] || Math.abs(durs[id] - d) <= 2;
+  const inList = (l) => window.SONGS.filter((s) => l.match(s) && (!lyric() || window.LYRIC_IDS[s.id]?.some((c) => fits(s.id, c[1]))));
+  const songs = () => inList(list);
+  const bestKey = () => (lyric() ? "lyric-" : "") + `${list.key}-${count}`;
   let player, state = -1;
   let queue = [], spare = [], log = [], n = 0, score = 0, streak = 0;
   let q = null;                // 目前這題 { song, elapsed, done, started, loadedAt }
@@ -28,6 +33,11 @@
   function screen(name) { body.dataset.screen = name; }
 
   function showHome() {
+    body.dataset.mode = mode;
+    document.querySelectorAll("[data-m]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.m === mode));
+    document.querySelectorAll("[data-list] small").forEach((e, i) => (e.textContent = `${inList(window.LISTS[i]).length} 首`));
+    $("lead").textContent = lyric() ? "歌唱到一半突然停住，三句歌詞選出下一句。" : "唱針落下，四張唱片選一張。越快認出來，分數越高。";
+    $("retry").textContent = lyric() ? "播放歌曲" : "播放前奏";
     document.querySelectorAll("[data-n]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.n === count));
     document.querySelectorAll("[data-list]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.list === list.key));
     const best = store.get("best", {})[bestKey()];
@@ -43,18 +53,54 @@
     return shuffle([song, ...(same ? [same] : []), ...near].slice(0, 4));
   }
 
+  // 猜歌詞：從 LRCLIB 讀歌詞時間，接好一題。讀不到就回傳 null
+  const plans = new Map();
+  function plan(song) {
+    if (!plans.has(song.id)) plans.set(song.id, (async () => {
+      const cands = (await Promise.all(window.LYRIC_IDS[song.id].filter((c) => fits(song.id, c[1])).map(async ([id, d]) => {
+        const stop = new AbortController(), t = setTimeout(() => stop.abort(), 8000);
+        try {
+          const j = await (await fetch(`https://lrclib.net/api/get/${id}`, { signal: stop.signal })).json();
+          return { d, lines: window.LYRIC.parse(j.syncedLyrics || "", song.title) };
+        } catch { return null; } finally { clearTimeout(t); }
+      }))).filter((c) => c && c.lines.length);
+      const cand = cands[0], quiz = cand && window.LYRIC.quiz(cand.lines);
+      if (!quiz) plans.delete(song.id);
+      return quiz ? { cands, cand, quiz } : null;
+    })());
+    return plans.get(song.id);
+  }
+
   // 先洗好牌、載好第一首：按下「開始」時直接播放，手機瀏覽器比較不會擋
-  let cued = null;
-  function prepare() {
-    const deck = shuffle(songs().filter((s) => !broken.has(s.id)));
+  let cued = null, up = false, turn = 0, miss = 0;
+  function startButton(text, on) { $("start").textContent = text; $("start").disabled = !on; }
+  async function prepare() {
+    const mine = ++turn;
+    const deck = shuffle(songs().filter((s) => !broken.has(s.id) && !(lyric() && broken.has("lyric:" + s.id))));
     queue = deck.slice(0, count);
     spare = deck.slice(count);
+    cued = null; miss = 0;
+    if (!up) return;
+    let from = queue[0]?.start || 0;
+    if (lyric()) {
+      startButton("歌詞載入中…", false);
+      plans.clear();
+      let p = null;
+      for (let k = 0; k < 4 && queue.length && !p; k++) {
+        p = await plan(queue[0]);
+        if (mine !== turn) return;
+        if (!p) { const sub = spare.pop(); if (sub) queue[0] = sub; else queue.shift(); }
+      }
+      if (!p) { startButton("歌詞讀不到，按這裡重試", true); return; }
+      from = p.quiz.from;
+    }
+    startButton("開始", true);
     cued = queue[0]?.id;
-    if (cued && player?.cueVideoById) player.cueVideoById({ videoId: cued, startSeconds: queue[0].start || 0 });
+    if (cued) player.cueVideoById({ videoId: cued, startSeconds: from });
   }
 
   function startGame() {
-    if (!queue.length) return;
+    if (!cued) { prepare(); return; }
     log = []; n = 0; score = 0; streak = 0;
     screen("play");
     ask();
@@ -64,24 +110,45 @@
     const song = queue[n];
     q = { song, elapsed: 0, done: false, started: false, tries: 0, loadedAt: performance.now() };
     body.classList.remove("answered", "reveal", "spin", "stuck");
-    const art = shuffle([0, 1, 2, 3, 4, 5, 6, 7]); // 封面圖案隨機，不會透露答案
-    $("msg").textContent = "前奏準備中…";
-    $("choices").replaceChildren(...options(song).map((s, i) => {
+    $("msg").textContent = lyric() ? "歌曲準備中…" : "前奏準備中…";
+    if (lyric()) show(["？", "？", "？"].map((t) => [t, t]));
+    else { q.right = song.id; show(options(song).map((s) => [s.title, s.id])); }
+    hud();
+    drawTimer();
+    const first = cued === song.id;
+    cued = null;
+    if (!lyric()) {
+      // 要在點擊事件裡直接呼叫，手機瀏覽器才肯出聲
+      if (first) player.playVideo(); else player.loadVideoById({ videoId: song.id, startSeconds: song.start || 0 });
+      return;
+    }
+    const me = q;
+    if (first) player.playVideo(); else player.pauseVideo();
+    me.loadedAt = Infinity; // 還在讀歌詞時不算播放被擋
+    plan(song).then((p) => {
+      if (q !== me) return;
+      if (!p) { if (++miss >= 4) giveUp("歌詞讀不到，請檢查網路後再試一次。"); else swap("lyric:"); return; }
+      miss = 0;
+      me.plan = p;
+      me.loadedAt = performance.now();
+      if (!first) player.loadVideoById({ videoId: song.id, startSeconds: p.quiz.from });
+      if (queue[n + 1]) plan(queue[n + 1]); // 先讀下一題
+    });
+  }
+
+  // 把選項排出來，先鎖住。封面圖案隨機，不會透露答案
+  function show(items) {
+    const art = shuffle(lyric() ? [1, 2, 3, 4, 7] : [0, 1, 2, 3, 4, 5, 6, 7]);
+    $("choices").replaceChildren(...items.map(([text, value], i) => {
       const b = document.createElement("button");
       b.className = "sleeve a" + art[i];
       b.dataset.key = i + 1;
-      b.textContent = s.title;
-      b.dataset.id = s.id;
-      b.onclick = () => answer(s);
+      b.textContent = text;
+      b.dataset.id = value;
+      b.onclick = () => answer(value);
       return b;
     }));
     lock(true);
-    hud();
-    drawTimer();
-    // 要在點擊事件裡直接呼叫，手機瀏覽器才肯出聲
-    if (cued === song.id) player.playVideo();
-    else player.loadVideoById({ videoId: song.id, startSeconds: song.start || 0 });
-    cued = null;
   }
 
   const lock = (on) => $("choices").querySelectorAll("button").forEach((b) => (b.disabled = on));
@@ -116,9 +183,9 @@
   }
 
   function answer(choice) {
-    if (!q || q.done || !q.started) return;
+    if (!q || q.done || !q.started || (lyric() && !q.asked)) return;
     q.done = true;
-    const ok = choice?.id === q.song.id;
+    const ok = choice === q.right;
     let gain = 0;
     if (ok) {
       gain = Math.round(MAX - (MAX - MIN) * Math.min(1, q.elapsed / LIMIT)) + streak * STREAK;
@@ -127,8 +194,8 @@
     score += gain;
     log.push({ song: q.song, ok, gain, sec: q.elapsed });
     $("choices").querySelectorAll("button").forEach((b) => {
-      if (b.dataset.id === q.song.id) b.classList.add("right");
-      else if (b.dataset.id === choice?.id) b.classList.add("wrong");
+      if (b.dataset.id === q.right) b.classList.add("right");
+      else if (b.dataset.id === choice) b.classList.add("wrong");
     });
     lock(true);
     const bonus = ok && streak > 1 ? `，連對 ${streak} 題` : "";
@@ -139,6 +206,7 @@
     hud();
     $("score").classList.remove("pop");
     if (ok) { void $("score").offsetWidth; $("score").classList.add("pop"); confetti(); }
+    if (lyric()) player.playVideo(); // 接著唱，直接聽到答案
     $("next").focus({ preventScroll: true });
   }
 
@@ -187,7 +255,7 @@
     q.tries++;
     q.loadedAt = performance.now();
     body.classList.remove("stuck");
-    $("msg").textContent = "前奏準備中…";
+    $("msg").textContent = lyric() ? "歌曲準備中…" : "前奏準備中…";
     player.playVideo();
   }
 
@@ -200,13 +268,57 @@
     swap();
   }
 
-  function swap() {
-    broken.add(q.song.id);
+  function swap(kind = "") {
+    broken.add(kind + q.song.id);
     const sub = spare.pop();
     if (sub) queue[n] = sub; else queue.splice(n, 1);
-    if (n < queue.length) ask();
-    else if (log.length) finish();
-    else { screen("home"); q = null; $("best").textContent = "影片都播不出來，請檢查網路後重新整理。"; }
+    if (n < queue.length) ask(); else giveUp("影片都播不出來，請檢查網路後重新整理。");
+  }
+
+  function giveUp(why) {
+    if (log.length) { finish(); return; }
+    player.stopVideo();
+    q = null; showHome(); screen("home"); prepare();
+    $("best").textContent = why;
+  }
+
+  // 猜歌詞的進度：核對影片長度 → 播到指定的那一句 → 停住出題
+  function lyricTick(now, playing) {
+    const p = q.plan, id = q.song.id;
+    if (!p) return;
+    if (playing && !q.started) {
+      const d = player.getDuration();
+      if (!d) return;
+      durs = { ...durs, [id]: d };
+      store.set("durs", durs);
+      const cand = p.cands.find((c) => Math.abs(c.d - d) <= 2);
+      if (!cand) { console.warn("歌詞時間對不上", q.song.title, d); swap("lyric:"); return; }
+      if (cand !== p.cand) {
+        const quiz = window.LYRIC.quiz(cand.lines);
+        if (!quiz) { swap("lyric:"); return; }
+        p.cand = cand; p.quiz = quiz;
+        player.seekTo(quiz.from, true);
+      }
+      q.started = true;
+      q.right = p.quiz.answer;
+      q.startedAt = now;
+      body.classList.remove("reveal", "stuck");
+      $("msg").textContent = `${q.song.artist}〈${q.song.title}〉，仔細聽…`;
+    }
+    if (q.started && !q.asked && playing) {
+      const c = player.getCurrentTime();
+      if (c !== q.ct) { q.ct = c; q.ctAt = now; }
+      const t = c + Math.min(1, (now - q.ctAt) / 1000); // 播放器的時間更新比較慢，中間自己補
+      if (Math.abs(t - p.quiz.from) < 3 || now - q.startedAt > 3000) q.placed = true; // 跳轉完成
+      if (q.placed && t >= p.quiz.stop) {
+        player.pauseVideo();
+        q.asked = true;
+        body.classList.remove("spin");
+        $("msg").textContent = `${q.song.artist}〈${q.song.title}〉，下一句是？`;
+        show(p.quiz.options.map((x) => [x, x]));
+        lock(false);
+      }
+    }
   }
 
   // 只有真的在出聲時才扣時間，緩衝和暫停都不算
@@ -218,6 +330,17 @@
     const current = player.getVideoData?.()?.video_id === q.song.id;
     const playing = state === 1 && current;
     body.classList.toggle("spin", playing);
+    if (lyric()) {
+      lyricTick(now, playing);
+      if (!q || q.done) return;
+      if (q.asked) {
+        q.elapsed += dt;
+        drawTimer(true);
+        if (q.elapsed >= LIMIT) answer(null);
+        return;
+      }
+      if (playing) { drawTimer(true); return; }
+    }
     if (playing) {
       if (!q.started) { q.started = true; lock(false); body.classList.remove("reveal", "stuck"); $("msg").textContent = "這是哪首歌？"; }
       else q.elapsed += dt;
@@ -235,19 +358,19 @@
     b.dataset.list = l.key;
     b.className = "sleeve a" + [0, 3, 6][i % 3];
     const small = document.createElement("small");
-    small.textContent = `${window.SONGS.filter(l.match).length} 首`;
     b.append(l.name, small);
     b.onclick = () => { list = l; store.set("list", l.key); showHome(); prepare(); };
     return b;
   }));
   document.querySelectorAll("[data-n]").forEach((b) => (b.onclick = () => { count = +b.dataset.n; store.set("count", count); showHome(); prepare(); }));
+  document.querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => { mode = b.dataset.m; store.set("mode", mode); showHome(); prepare(); }));
   $("start").onclick = startGame;
   $("next").onclick = next;
   $("quit").onclick = () => { q = null; player.stopVideo(); body.classList.remove("answered", "reveal", "spin", "stuck"); drawTimer(); showHome(); screen("home"); prepare(); };
   $("retry").onclick = retry;
   $("skip").onclick = () => { if (q && !q.started) swap(); };
   $("share").onclick = async () => {
-    const text = `我在「前奏猜歌」${list.name}歌單拿到${$("rank").textContent}：${score} 分，答對 ${log.filter((r) => r.ok).length}／${log.length} 題\n${location.href}`;
+    const text = `我在「前奏猜歌」${lyric() ? "猜歌詞" : "猜歌名"}，${list.name}歌單拿到${$("rank").textContent}：${score} 分，答對 ${log.filter((r) => r.ok).length}／${log.length} 題\n${location.href}`;
     try { await navigator.clipboard.writeText(text); $("share").textContent = "已複製"; } catch { $("share").textContent = "複製失敗"; }
   };
   $("again").onclick = () => { showHome(); screen("home"); prepare(); };
@@ -267,7 +390,7 @@
         width: "100%", height: "100%",
         playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, origin: location.origin },
         events: {
-          onReady() { prepare(); $("start").disabled = false; $("start").textContent = "開始"; },
+          onReady() { up = true; prepare(); },
           onStateChange(e) { state = e.data; },
           onError,
         },
