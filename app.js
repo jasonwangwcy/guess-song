@@ -109,7 +109,8 @@
   function ask() {
     const song = queue[n];
     q = { song, elapsed: 0, done: false, started: false, tries: 0, loadedAt: performance.now() };
-    body.classList.remove("answered", "reveal", "spin", "stuck");
+    body.classList.remove("answered", "reveal", "spin", "stuck", "asked");
+    $("sheet").replaceChildren();
     $("msg").textContent = lyric() ? "歌曲準備中…" : "前奏準備中…";
     if (lyric()) show(["？", "？", "？"].map((t) => [t, t]));
     else { q.right = song.id; show(options(song).map((s) => [s.title, s.id])); }
@@ -206,7 +207,11 @@
     hud();
     $("score").classList.remove("pop");
     if (ok) { void $("score").offsetWidth; $("score").classList.add("pop"); confetti(); }
-    if (lyric()) player.playVideo(); // 接著唱，直接聽到答案
+    body.classList.remove("asked");
+    if (lyric()) { // 接著唱，直接聽到答案
+      if (q.replay) player.seekTo(q.plan.quiz.stop, true);
+      player.playVideo();
+    }
     $("next").focus({ preventScroll: true });
   }
 
@@ -220,7 +225,8 @@
     q = null;
     player.stopVideo();
     screen("end");
-    body.classList.remove("answered", "reveal", "spin");
+    body.classList.remove("answered", "reveal", "spin", "asked");
+    $("sheet").replaceChildren();
     const all = store.get("best", {}), old = all[bestKey()] || 0;
     // 題目被迫減少時不列入最高分
     const full = log.length === count;
@@ -278,12 +284,36 @@
   function giveUp(why) {
     if (log.length) { finish(); return; }
     player.stopVideo();
+    $("sheet").replaceChildren();
     q = null; showHome(); screen("home"); prepare();
     $("best").textContent = why;
   }
 
+  // 顯示前一句、正在唱的這句和下一句；停住時最後留一格空白給答案
+  function sheet(quiz, t) {
+    const lines = [...quiz.heard.map((l) => l.text), "＿＿＿＿＿＿"];
+    const at = t >= quiz.stop ? lines.length - 1 : Math.max(0, quiz.heard.filter((l) => l.t <= t + 0.15).length - 1);
+    const from = Math.max(0, Math.min(at - 1, lines.length - 3)), key = from + "/" + at;
+    if ($("sheet").dataset.key === key && $("sheet").firstChild) return;
+    $("sheet").dataset.key = key;
+    $("sheet").replaceChildren(...lines.slice(from, from + 3).map((text, i) => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      if (from + i === at) p.className = "on";
+      return p;
+    }));
+  }
+
+  // 再聽一次：重播同一段，這段時間不倒數，聽到一半也可以直接作答
+  function replay() {
+    if (!q || q.done || !q.asked) return;
+    q.replay = true; q.placed = false; q.run = 0; q.ct = null;
+    player.seekTo(q.plan.quiz.from, true);
+    player.playVideo();
+  }
+
   // 猜歌詞的進度：核對影片長度 → 播到指定的那一句 → 停住出題
-  function lyricTick(now, playing) {
+  function lyricTick(now, playing, dt) {
     const p = q.plan, id = q.song.id;
     if (!p) return;
     if (playing && !q.started) {
@@ -301,19 +331,23 @@
       }
       q.started = true;
       q.right = p.quiz.answer;
-      q.startedAt = now;
+      q.run = 0;
       body.classList.remove("reveal", "stuck");
       $("msg").textContent = `${q.song.artist}〈${q.song.title}〉，仔細聽…`;
     }
-    if (q.started && !q.asked && playing) {
+    if (q.started && (!q.asked || q.replay) && playing) {
+      q.run += dt;
       const c = player.getCurrentTime();
       if (c !== q.ct) { q.ct = c; q.ctAt = now; }
       const t = c + Math.min(1, (now - q.ctAt) / 1000); // 播放器的時間更新比較慢，中間自己補
-      if (Math.abs(t - p.quiz.from) < 3 || now - q.startedAt > 3000) q.placed = true; // 跳轉完成
+      if (Math.abs(t - p.quiz.from) < 3 || q.run > 3) q.placed = true; // 跳轉完成
+      if (q.placed) sheet(p.quiz, t);
       if (q.placed && t >= p.quiz.stop) {
         player.pauseVideo();
-        q.asked = true;
         body.classList.remove("spin");
+        if (q.replay) { q.replay = false; return; }
+        q.asked = true;
+        body.classList.add("asked");
         $("msg").textContent = `${q.song.artist}〈${q.song.title}〉，下一句是？`;
         show(p.quiz.options.map((x) => [x, x]));
         lock(false);
@@ -331,10 +365,10 @@
     const playing = state === 1 && current;
     body.classList.toggle("spin", playing);
     if (lyric()) {
-      lyricTick(now, playing);
+      lyricTick(now, playing, dt);
       if (!q || q.done) return;
       if (q.asked) {
-        q.elapsed += dt;
+        if (!q.replay) q.elapsed += dt;
         drawTimer(true);
         if (q.elapsed >= LIMIT) answer(null);
         return;
@@ -366,8 +400,9 @@
   document.querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => { mode = b.dataset.m; store.set("mode", mode); showHome(); prepare(); }));
   $("start").onclick = startGame;
   $("next").onclick = next;
-  $("quit").onclick = () => { q = null; player.stopVideo(); body.classList.remove("answered", "reveal", "spin", "stuck"); drawTimer(); showHome(); screen("home"); prepare(); };
+  $("quit").onclick = () => { q = null; player.stopVideo(); body.classList.remove("answered", "reveal", "spin", "stuck", "asked"); $("sheet").replaceChildren(); drawTimer(); showHome(); screen("home"); prepare(); };
   $("retry").onclick = retry;
+  $("replay").onclick = replay;
   $("skip").onclick = () => { if (q && !q.started) swap(); };
   $("share").onclick = async () => {
     const text = `我在「前奏猜歌」${lyric() ? "猜歌詞" : "猜歌名"}，${list.name}歌單拿到${$("rank").textContent}：${score} 分，答對 ${log.filter((r) => r.ok).length}／${log.length} 題\n${location.href}`;

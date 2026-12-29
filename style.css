@@ -96,6 +96,17 @@ h2 { font:400 24px/1.2 var(--show); margin:0 0 8px; }
 [data-mode=lyric] #choices { grid-template-columns:1fr; }
 [data-mode=lyric] #choices .sleeve { min-height:64px; padding:8px 12px 8px 66px; background:linear-gradient(var(--cream),var(--cream)) 54px 0/100% 100% no-repeat,var(--art); }
 
+/* 跟著唱的歌詞，疊在唱盤下半部 */
+#sheet { position:absolute; inset:auto 0 0; padding:12px 14px 14px; text-align:center; background:#1c0d0ae0; color:var(--cream); }
+#sheet:empty { display:none; }
+#sheet p { font-size:16px; line-height:1.35; opacity:.65; }
+#sheet p + p { margin-top:5px; }
+#sheet .on { font-size:21px; font-weight:900; opacity:1; color:var(--sun); }
+#replay { display:none; min-height:44px; padding:6px 14px; font-size:16px; white-space:nowrap; visibility:hidden; }
+[data-mode=lyric] #replay { display:block; }
+.asked #replay { visibility:visible; }
+[data-mode=lyric] #meter { margin-top:22px; }
+
 /* 成績 */
 #award { position:relative; width:min(290px,76vw); margin:20px auto 14px; }
 #award svg { display:block; filter:drop-shadow(0 9px 0 var(--deep)); }

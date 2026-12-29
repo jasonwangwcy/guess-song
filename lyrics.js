@@ -31,7 +31,7 @@
     return a;
   }
 
-  // 回傳 { from, stop, answer, options }：從 from 秒播到 stop 秒停住，三選一選下一句
+  // 回傳 { from, stop, heard, answer, options }：從 from 秒播到 stop 秒停住，三選一選下一句
   function quiz(lines, rnd = Math.random) {
     const adlib = /^(?:[ow]*h*o+h*|w?h?o+a+h*|y(?:ea|e|a)+h*|h+[aeo]+h*|a+h+|la|na|w?h?o+)+$/; // 只有 oh、yeah 的不出題
     const good = (l) => !adlib.test(l.key) && l.key.length >= 4 && l.key.length <= 18;
@@ -39,7 +39,7 @@
       const line = lines[i], prev = lines[i - 1];
       if (!good(line) || !prev.key || line.t - prev.t < 1.2 || line.t - prev.t > 9) continue;
       let j = i - 1;
-      while (j > 0 && line.t - lines[j].t < 8 && line.t - lines[j - 1].t <= 18) j--;
+      while (j > 0 && line.t - lines[j].t < 11 && line.t - lines[j - 1].t <= 20) j--;
       if (line.t - lines[j].t < 6) continue;
       const heard = lines.slice(j, i).map((l) => l.key);
       if (heard.some((k) => k && alike(k, line.key) > 0.75)) continue;
@@ -53,7 +53,7 @@
       }
       if (picks.length < 2) continue;
       // 提早一點點停，才不會唱出答案的第一個字
-      return { from: Math.max(0, lines[j].t - 0.4), stop: line.t - 0.45, answer: line.text, options: shuffle([line, ...picks].map((l) => l.text), rnd) };
+      return { from: Math.max(0, lines[j].t - 0.4), stop: line.t - 0.45, heard: lines.slice(j, i).filter((l) => l.key), answer: line.text, options: shuffle([line, ...picks].map((l) => l.text), rnd) };
     }
     return null;
   }
