@@ -3,6 +3,8 @@
   const MAX = 1000, MIN = 400; // 答對的分數，依速度遞減
   const STREAK = 100;          // 連對加分（每多連一題）
   const START_WAIT = 3500;     // 等多久沒聲音就顯示播放按鈕
+  const RETRY_WAIT = 1200;     // 按過播放按鈕還是沒聲音，就打開唱盤露出影片
+  const AD_MAX = 100;          // 比這短（秒）的是 YouTube 廣告，不是歌
   const BUFFER_WAIT = 12000;   // 正在緩衝時多等一下
   const $ = (id) => document.getElementById(id);
   const body = document.body;
@@ -21,7 +23,7 @@
   let list = window.LISTS.find((l) => l.key === store.get("list", "jay")) || window.LISTS[0];
   let mode = store.get("mode", "title"); // title 猜歌名、lyric 猜歌詞
   const lyric = () => mode === "lyric";
-  let durs = store.get("durs", {});      // 影片實際長度，播過一次就記得，下次直接挑對的歌詞時間
+  let durs = store.get("lens", {});      // 影片實際長度，播過一次就記得，下次直接挑對的歌詞時間
   const fits = (id, d) => !durs[id] || Math.abs(durs[id] - d) <= 2;
   const inList = (l) => window.SONGS.filter((s) => l.match(s) && (!lyric() || window.LYRIC_IDS[s.id]?.some((c) => fits(s.id, c[1]))));
   const songs = () => inList(list);
@@ -319,17 +321,22 @@
     if (playing && !q.started) {
       const d = player.getDuration();
       if (!d) return;
-      durs = { ...durs, [id]: d };
-      store.set("durs", durs);
+      // 廣告播完後，影片有時會從頭開始，要自己跳到出題的位置
+      const early = player.getCurrentTime() < p.quiz.from - 3;
+      q.settle = (q.settle || 0) + dt;
+      if (early) { if (q.settle > 1.5) { q.settle = 0; player.seekTo(p.quiz.from, true); } return; }
       const cand = p.cands.find((c) => Math.abs(c.d - d) <= 2);
+      if (!cand && q.settle < 1) return;
       if (!cand) { console.warn("歌詞時間對不上", q.song.title, d); swap("lyric:"); return; }
+      durs = { ...durs, [id]: d };
+      store.set("lens", durs);
       if (cand !== p.cand) {
         const quiz = window.LYRIC.quiz(cand.lines);
         if (!quiz) { swap("lyric:"); return; }
         p.cand = cand; p.quiz = quiz;
         player.seekTo(quiz.from, true);
       }
-      q.started = true;
+      q.started = heard = true;
       q.right = p.quiz.answer;
       q.run = 0;
       body.classList.remove("reveal", "stuck");
@@ -355,6 +362,24 @@
     }
   }
 
+  // 歌還沒開始：是廣告就打開唱盤，讓玩家看得到、按得到「略過」
+  let heard = false; // 這次開啟期間播成功過，代表瀏覽器沒有擋自動播放
+  function waiting(now, ad) {
+    if (ad) {
+      body.classList.add("reveal");
+      body.classList.remove("stuck");
+      $("msg").textContent = "YouTube 正在播廣告，看完或按「略過」就會開始。";
+      return;
+    }
+    const wait = state === 3 ? BUFFER_WAIT : q.tries ? RETRY_WAIT : START_WAIT;
+    if (body.classList.contains("stuck") || now - q.loadedAt < wait) return;
+    body.classList.add("stuck");
+    // 猜歌名的第一首先不露出影片，免得直接看到歌名
+    const open = q.tries || heard || lyric();
+    body.classList.toggle("reveal", !!open);
+    $("msg").textContent = open ? "可能在播廣告，看完或按「略過」就會開始。沒動靜就點一下影片。" : "歌還沒出來，按一下就會開始。";
+  }
+
   // 只有真的在出聲時才扣時間，緩衝和暫停都不算
   let last = performance.now();
   setInterval(() => {
@@ -362,7 +387,9 @@
     last = now;
     if (!q || q.done) return;
     const current = player.getVideoData?.()?.video_id === q.song.id;
-    const playing = state === 1 && current;
+    // 播放中但長度太短：是廣告，不能計時，也不能當成歌
+    const len = current && state === 1 ? player.getDuration() || 0 : 0;
+    const ad = len > 0 && len < AD_MAX, playing = len >= AD_MAX;
     body.classList.toggle("spin", playing);
     if (lyric()) {
       lyricTick(now, playing, dt);
@@ -376,15 +403,11 @@
       if (playing) { drawTimer(true); return; }
     }
     if (playing) {
-      if (!q.started) { q.started = true; lock(false); body.classList.remove("reveal", "stuck"); $("msg").textContent = "這是哪首歌？"; }
+      if (!q.started) { q.started = heard = true; lock(false); body.classList.remove("reveal", "stuck"); $("msg").textContent = "這是哪首歌？"; }
       else q.elapsed += dt;
       drawTimer(true);
       if (q.elapsed >= LIMIT) answer(null);
-    } else if (!q.started && !body.classList.contains("stuck") && now - q.loadedAt > (state === 3 ? BUFFER_WAIT : START_WAIT)) {
-      body.classList.add("stuck");
-      if (q.tries) body.classList.add("reveal");
-      $("msg").textContent = q.tries ? "還是播不出來，請直接點上面的影片，或換一首。" : "瀏覽器擋住了自動播放，按一下就會開始。";
-    }
+    } else if (!q.started) waiting(now, ad);
   }, 100);
 
   $("lists").replaceChildren(...window.LISTS.map((l, i) => {
