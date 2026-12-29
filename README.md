@@ -2,6 +2,8 @@
 
 聽前奏，四選一猜歌名。純靜態網頁，沒有後端，也不用安裝套件。
 
+線上玩：<https://jasonwangwcy.github.io/guess-song/>
+
 ## 開起來玩
 
 YouTube 不接受直接點兩下開啟 `index.html`，一定要透過網址：
