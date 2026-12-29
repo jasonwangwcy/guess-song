@@ -55,9 +55,12 @@
     const song = queue[n];
     q = { song, elapsed: 0, done: false, started: false, loadedAt: performance.now() };
     body.classList.remove("answered", "reveal", "spin");
+    const art = shuffle([0, 1, 2, 3, 4, 5, 6, 7]); // 封面圖案隨機，不會透露答案
     $("msg").textContent = "前奏準備中…";
-    $("choices").replaceChildren(...options(song).map((s) => {
+    $("choices").replaceChildren(...options(song).map((s, i) => {
       const b = document.createElement("button");
+      b.className = "sleeve a" + art[i];
+      b.dataset.key = i + 1;
       b.textContent = s.title;
       b.dataset.id = s.id;
       b.onclick = () => answer(s);
@@ -71,8 +74,35 @@
   }
 
   const lock = (on) => $("choices").querySelectorAll("button").forEach((b) => (b.disabled = on));
-  const hud = () => ($("hud").textContent = `${n + 1}／${queue.length} 題　${score} 分`);
-  const drawTimer = () => ($("timer").firstElementChild.style.transform = `scaleX(${q ? Math.max(0, 1 - q.elapsed / LIMIT) : 1})`);
+  function hud() {
+    $("count").textContent = `${n + 1}／${queue.length} 題`;
+    $("score").textContent = score;
+    $("dots").replaceChildren(...queue.map((_, i) => {
+      const d = document.createElement("i");
+      d.className = log[i] ? (log[i].ok ? "ok" : "no") : i === n ? "now" : "";
+      return d;
+    }));
+  }
+
+  // 剩餘秒數、燈條，還有慢慢往唱片中心走的唱針
+  function drawTimer(playing) {
+    const used = q ? Math.min(1, q.elapsed / LIMIT) : 0;
+    $("timer").firstElementChild.style.transform = `scaleX(${1 - used})`;
+    $("sec").textContent = Math.ceil(LIMIT * (1 - used));
+    body.classList.toggle("hurry", used > 2 / 3);
+    body.style.setProperty("--arm", (playing ? 29 + 20 * used : 4) + "deg");
+  }
+
+  function confetti() {
+    if (matchMedia("(prefers-reduced-motion:reduce)").matches) return;
+    const colors = ["#ffc53a", "#fff1d6", "#0f7f7a", "#1c0d0a", "#f07a2b"];
+    $("fx").replaceChildren(...Array.from({ length: 28 }, (_, i) => {
+      const d = document.createElement("i"), t = Math.random() * 6.283, far = 120 + Math.random() * 240;
+      d.style.cssText = `--c:${colors[i % 5]};--r:${i % 2 ? "50%" : "2px"};--x:${Math.cos(t) * far}px;--y:${Math.sin(t) * far + 120}px;--t:${Math.random() * 720}deg`;
+      return d;
+    }));
+    setTimeout(() => $("fx").replaceChildren(), 1200);
+  }
 
   function answer(choice) {
     if (!q || q.done || !q.started) return;
@@ -96,6 +126,8 @@
     body.classList.add("answered", "reveal");
     body.classList.remove("spin");
     hud();
+    $("score").classList.remove("pop");
+    if (ok) { void $("score").offsetWidth; $("score").classList.add("pop"); confetti(); }
     $("next").focus({ preventScroll: true });
   }
 
@@ -110,17 +142,23 @@
     player.stopVideo();
     screen("end");
     body.classList.remove("answered", "reveal", "spin");
-    $("hud").textContent = "";
     const all = store.get("best", {}), old = all[bestKey()] || 0;
     // 題目被迫減少時不列入最高分
     const full = log.length === count;
     if (full && score > old) store.set("best", { ...all, [bestKey()]: score });
+    const rate = log.filter((r) => r.ok).length / log.length;
+    const [tier, rank] = rate === 1 ? ["platinum", "白金唱片"] : rate >= 0.8 ? ["gold", "金唱片"] : rate >= 0.5 ? ["silver", "銀唱片"] : rate >= 0.2 ? ["bronze", "銅唱片"] : ["demo", "試聽帶"];
+    $("end").dataset.tier = tier;
+    $("rank").textContent = rank;
+    $("share").textContent = "複製成績";
+    scrollTo(0, 0);
     $("total").textContent = score;
     $("summary").textContent = `答對 ${log.filter((r) => r.ok).length}／${log.length} 題` + (full && score > old ? "，新的最高分！" : "");
     $("log").replaceChildren(...log.map((r) => {
       const li = document.createElement("li"), mark = document.createElement("span"), mid = document.createElement("span"),
-        a = document.createElement("a"), small = document.createElement("small"), pts = document.createElement("span");
-      mark.textContent = r.ok ? "○" : "✕";
+        a = document.createElement("a"), small = document.createElement("small"), pts = document.createElement("b");
+      li.className = r.ok ? "" : "miss";
+      mark.className = "mark"; mark.role = "img"; mark.ariaLabel = r.ok ? "答對" : "答錯";
       a.href = "https://www.youtube.com/watch?v=" + r.song.id; a.target = "_blank"; a.rel = "noopener";
       a.textContent = r.song.title;
       small.textContent = `${r.song.artist}・${r.song.year}` + (r.ok ? `・${r.sec.toFixed(1)} 秒` : "");
@@ -155,7 +193,7 @@
     if (playing) {
       if (!q.started) { q.started = true; lock(false); body.classList.remove("reveal"); $("msg").textContent = "這是哪首歌？"; }
       else q.elapsed += dt;
-      drawTimer();
+      drawTimer(true);
       if (q.elapsed >= LIMIT) answer(null);
     } else if (!q.started && now - q.loadedAt > START_WAIT) {
       body.classList.add("reveal");
@@ -163,20 +201,31 @@
     }
   }, 100);
 
-  $("lists").replaceChildren(...window.LISTS.map((l) => {
+  $("lists").replaceChildren(...window.LISTS.map((l, i) => {
     const b = document.createElement("button");
     b.dataset.list = l.key;
-    b.textContent = `${l.name}（${window.SONGS.filter(l.match).length} 首）`;
+    b.className = "sleeve a" + [0, 6][i % 2];
+    const small = document.createElement("small");
+    small.textContent = `${window.SONGS.filter(l.match).length} 首`;
+    b.append(l.name, small);
     b.onclick = () => { list = l; store.set("list", l.key); showHome(); };
     return b;
   }));
   document.querySelectorAll("[data-n]").forEach((b) => (b.onclick = () => { count = +b.dataset.n; store.set("count", count); showHome(); }));
   $("start").onclick = startGame;
   $("next").onclick = next;
+  $("quit").onclick = () => { q = null; player.stopVideo(); body.classList.remove("answered", "reveal", "spin"); drawTimer(); showHome(); screen("home"); };
+  $("share").onclick = async () => {
+    const text = `我在「前奏猜歌」${list.name}歌單拿到${$("rank").textContent}：${score} 分，答對 ${log.filter((r) => r.ok).length}／${log.length} 題\n${location.href}`;
+    try { await navigator.clipboard.writeText(text); $("share").textContent = "已複製"; } catch { $("share").textContent = "複製失敗"; }
+  };
   $("again").onclick = () => { showHome(); screen("home"); };
   addEventListener("keydown", (e) => {
     if (body.dataset.screen === "play" && /^[1-4]$/.test(e.key)) $("choices").children[e.key - 1]?.click();
   });
+  // 唱片的溝槽
+  for (const [id, c, from, to] of [["grooves", [170, 150], 50, 128], ["grooves2", [150, 150], 82, 144]])
+    $(id).innerHTML = Array.from({ length: Math.floor((to - from) / 4) }, (_, i) => `<circle cx="${c[0]}" cy="${c[1]}" r="${from + i * 4}"/>`).join("");
   showHome();
 
   if (location.protocol === "file:") {
