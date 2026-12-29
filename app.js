@@ -55,11 +55,9 @@
     const song = queue[n];
     q = { song, elapsed: 0, done: false, started: false, loadedAt: performance.now() };
     body.classList.remove("answered", "reveal", "spin");
-    const art = shuffle([0, 1, 2, 3, 4, 5, 6, 7]); // 封面圖案隨機，不會透露答案
     $("msg").textContent = "前奏準備中…";
     $("choices").replaceChildren(...options(song).map((s, i) => {
       const b = document.createElement("button");
-      b.className = "sleeve a" + art[i];
       b.dataset.key = i + 1;
       b.textContent = s.title;
       b.dataset.id = s.id;
@@ -84,18 +82,63 @@
     }));
   }
 
-  // 剩餘秒數、燈條，還有慢慢往唱片中心走的唱針
   function drawTimer(playing) {
-    const used = q ? Math.min(1, q.elapsed / LIMIT) : 0;
-    $("timer").firstElementChild.style.transform = `scaleX(${1 - used})`;
-    $("sec").textContent = Math.ceil(LIMIT * (1 - used));
+    used = q ? Math.min(1, q.elapsed / LIMIT) : 0;
+    $("sec").textContent = playing ? Math.ceil(LIMIT * (1 - used)) : "";
     body.classList.toggle("hurry", used > 2 / 3);
-    body.style.setProperty("--arm", (playing ? 29 + 20 * used : 4) + "deg");
+  }
+
+  // 環形頻譜。YouTube 不提供聲音資料，所以跳動是模擬的，不是真的分析歌曲
+  let used = 0, level = 0;
+  const calm = matchMedia("(prefers-reduced-motion:reduce)");
+  function viz(ms) {
+    requestAnimationFrame(viz);
+    if (body.dataset.screen === "end" || body.classList.contains("reveal")) return;
+    const c = $("viz"), w = c.clientWidth, h = c.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    const g = c.getContext("2d"), t = calm.matches ? 0 : ms / 1000, on = body.classList.contains("spin");
+    level += ((on ? 1 : 0.32) - level) * 0.06;
+    const beat = Math.pow(1 - ((t * 1.7) % 1), 3), R = h * 0.27, N = 108;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    g.translate(w / 2, h / 2);
+    // 向外擴散的細圓
+    g.lineWidth = 1;
+    for (let i = 0; i < 4; i++) {
+      const k = (t * 0.14 + i / 4) % 1;
+      g.strokeStyle = `rgba(200,255,46,${0.22 * (1 - k) * level})`;
+      g.beginPath(); g.arc(0, 0, R + k * w * 0.42, 0, 6.2832); g.stroke();
+    }
+    g.lineCap = "round";
+    g.lineWidth = Math.max(2, R * 0.034);
+    for (let i = 0; i < N; i++) {
+      const m = Math.abs(i / N - 0.5) * 2, a = (i / N) * 6.2832 + Math.PI / 2;
+      const wave = 0.5 + 0.5 * Math.sin(m * 17 + t * 3.1) * Math.sin(m * 7 - t * 2.3 + 1);
+      const tick = 0.5 + 0.5 * Math.sin(i * 12.9 + t * (4 + (i % 5)));
+      const len = 3 + h * 0.19 * level * (0.12 + 0.5 * wave * tick + 0.38 * beat * (1 - m) * tick);
+      const x = Math.cos(a), y = Math.sin(a);
+      g.strokeStyle = body.classList.contains("hurry") ? "#ff5a4e" : `hsl(${76 + 92 * m} 100% ${58 + 6 * m}%)`;
+      g.beginPath(); g.moveTo(x * R * 1.14, y * R * 1.14); g.lineTo(x * (R * 1.14 + len), y * (R * 1.14 + len)); g.stroke();
+    }
+    // 倒數環
+    g.lineWidth = 4;
+    g.strokeStyle = "#23272c"; g.beginPath(); g.arc(0, 0, R, 0, 6.2832); g.stroke();
+    if (used < 1) {
+      g.strokeStyle = body.classList.contains("hurry") ? "#ff5a4e" : "#f4f7f2";
+      g.beginPath(); g.arc(0, 0, R, -Math.PI / 2 + used * 6.2832, Math.PI * 1.5); g.stroke();
+    }
+    if (!on) { // 還沒出聲：中間放波形標誌
+      g.strokeStyle = "#c8ff2e"; g.lineWidth = R * 0.11;
+      [0.22, 0.55, 0.36, 0.7, 0.22].forEach((v, i) => {
+        const x = (i - 2) * R * 0.24, y = R * v * (0.8 + 0.2 * Math.sin(t * 2.4 + i));
+        g.beginPath(); g.moveTo(x, -y); g.lineTo(x, y); g.stroke();
+      });
+    }
   }
 
   function confetti() {
     if (matchMedia("(prefers-reduced-motion:reduce)").matches) return;
-    const colors = ["#ffc53a", "#fff1d6", "#0f7f7a", "#1c0d0a", "#f07a2b"];
+    const colors = ["#c8ff2e", "#f4f7f2", "#3dffcf", "#c8ff2e", "#7d868c"];
     $("fx").replaceChildren(...Array.from({ length: 28 }, (_, i) => {
       const d = document.createElement("i"), t = Math.random() * 6.283, far = 120 + Math.random() * 240;
       d.style.cssText = `--c:${colors[i % 5]};--r:${i % 2 ? "50%" : "2px"};--x:${Math.cos(t) * far}px;--y:${Math.sin(t) * far + 120}px;--t:${Math.random() * 720}deg`;
@@ -147,9 +190,11 @@
     const full = log.length === count;
     if (full && score > old) store.set("best", { ...all, [bestKey()]: score });
     const rate = log.filter((r) => r.ok).length / log.length;
-    const [tier, rank] = rate === 1 ? ["platinum", "白金唱片"] : rate >= 0.8 ? ["gold", "金唱片"] : rate >= 0.5 ? ["silver", "銀唱片"] : rate >= 0.2 ? ["bronze", "銅唱片"] : ["demo", "試聽帶"];
+    const [tier, rank] = rate === 1 ? ["S", "絕對音感"] : rate >= 0.8 ? ["A", "前奏達人"] : rate >= 0.5 ? ["B", "穩定發揮"] : rate >= 0.2 ? ["C", "暖身完成"] : ["D", "重新校準"];
+    drawTimer();
+    $("arc").style.strokeDasharray = `${rate * 100} 100`;
     $("end").dataset.tier = tier;
-    $("rank").textContent = rank;
+    $("rank").textContent = `${tier} 級　${rank}`;
     $("share").textContent = "複製成績";
     scrollTo(0, 0);
     $("total").textContent = score;
@@ -201,10 +246,9 @@
     }
   }, 100);
 
-  $("lists").replaceChildren(...window.LISTS.map((l, i) => {
+  $("lists").replaceChildren(...window.LISTS.map((l) => {
     const b = document.createElement("button");
     b.dataset.list = l.key;
-    b.className = "sleeve a" + [0, 6][i % 2];
     const small = document.createElement("small");
     small.textContent = `${window.SONGS.filter(l.match).length} 首`;
     b.append(l.name, small);
@@ -223,9 +267,7 @@
   addEventListener("keydown", (e) => {
     if (body.dataset.screen === "play" && /^[1-4]$/.test(e.key)) $("choices").children[e.key - 1]?.click();
   });
-  // 唱片的溝槽
-  for (const [id, c, from, to] of [["grooves", [170, 150], 50, 128], ["grooves2", [150, 150], 82, 144]])
-    $(id).innerHTML = Array.from({ length: Math.floor((to - from) / 4) }, (_, i) => `<circle cx="${c[0]}" cy="${c[1]}" r="${from + i * 4}"/>`).join("");
+  requestAnimationFrame(viz);
   showHome();
 
   if (location.protocol === "file:") {
