@@ -49,8 +49,8 @@ h1 { font:400 30px/1.1 var(--show); }
 .lead { font-size:18px; margin:26px 0 18px; text-align:center; text-wrap:balance; }
 h2 { font:400 24px/1.2 var(--show); margin:0 0 8px; }
 #lists, #choices { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-#lists { grid-template-columns:repeat(auto-fit,minmax(90px,1fr)); margin-bottom:18px; }
-#lists .sleeve { flex-direction:column; padding-bottom:6px; } #lists small { margin:0; }
+#lists { grid-template-columns:repeat(4,1fr); gap:clamp(6px,2.2vw,12px); margin-bottom:18px; }
+#lists .sleeve { padding-inline:2px; font-size:clamp(15px,4.6vw,19px); white-space:nowrap; flex-direction:column; padding-bottom:6px; } #lists small { margin:0; }
 /* 唱片封面：上面是圖案，下面是曲名貼條 */
 .sleeve { position:relative; display:flex; align-items:center; justify-content:center; padding:54px 8px 0; min-height:112px; border-radius:6px; overflow:hidden; font-size:19px; line-height:1.2;
   background:linear-gradient(var(--cream),var(--cream)) 0 var(--plate,54px)/100% 100% no-repeat,var(--art); box-shadow:0 5px 0 var(--deep); transition:transform .12s,box-shadow .12s; }

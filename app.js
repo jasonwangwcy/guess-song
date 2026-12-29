@@ -390,7 +390,7 @@
   $("lists").replaceChildren(...window.LISTS.map((l, i) => {
     const b = document.createElement("button");
     b.dataset.list = l.key;
-    b.className = "sleeve a" + [0, 3, 6][i % 3];
+    b.className = "sleeve a" + [0, 3, 5, 6][i % 4];
     const small = document.createElement("small");
     b.append(l.name, small);
     b.onclick = () => { list = l; store.set("list", l.key); showHome(); prepare(); };
