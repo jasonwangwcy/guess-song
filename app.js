@@ -1,0 +1,201 @@
+{
+  const LIMIT = 15;            // 每題秒數
+  const MAX = 1000, MIN = 400; // 答對的分數，依速度遞減
+  const STREAK = 100;          // 連對加分（每多連一題）
+  const START_WAIT = 6000;     // 等多久沒聲音就請玩家自己點影片
+  const $ = (id) => document.getElementById(id);
+  const body = document.body;
+  const store = {
+    get(k, d) { try { return JSON.parse(localStorage.getItem("guess-song:" + k)) ?? d; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem("guess-song:" + k, JSON.stringify(v)); } catch {} },
+  };
+  const shuffle = (a) => {
+    a = [...a];
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
+
+  const broken = new Set();    // 這次開啟期間播不出來的影片
+  let count = store.get("count", 10);
+  let list = window.LISTS.find((l) => l.key === store.get("list", "jay")) || window.LISTS[0];
+  const songs = () => window.SONGS.filter(list.match);
+  const bestKey = () => `${list.key}-${count}`;
+  let player, state = -1;
+  let queue = [], spare = [], log = [], n = 0, score = 0, streak = 0;
+  let q = null;                // 目前這題 { song, elapsed, done, started, loadedAt }
+
+  function screen(name) { body.dataset.screen = name; }
+
+  function showHome() {
+    document.querySelectorAll("[data-n]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.n === count));
+    document.querySelectorAll("[data-list]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.list === list.key));
+    const best = store.get("best", {})[bestKey()];
+    $("best").textContent = best ? `${list.name} ${count} 題最高分：${best}` : "";
+  }
+
+  // 四個選項：盡量放一首同歌手的歌，其餘找年代接近的，才不會太好猜
+  function options(song) {
+    const others = shuffle(songs().filter((s) => s.title !== song.title));
+    const same = others.find((s) => s.artist === song.artist);
+    const near = others.filter((s) => s !== same).sort((a, b) =>
+      (Math.abs(a.year - song.year) > 6) - (Math.abs(b.year - song.year) > 6));
+    return shuffle([song, ...(same ? [same] : []), ...near].slice(0, 4));
+  }
+
+  function startGame() {
+    const deck = shuffle(songs().filter((s) => !broken.has(s.id)));
+    queue = deck.slice(0, count);
+    spare = deck.slice(count);
+    log = []; n = 0; score = 0; streak = 0;
+    screen("play");
+    ask();
+  }
+
+  function ask() {
+    const song = queue[n];
+    q = { song, elapsed: 0, done: false, started: false, loadedAt: performance.now() };
+    body.classList.remove("answered", "reveal", "spin");
+    $("msg").textContent = "前奏準備中…";
+    $("choices").replaceChildren(...options(song).map((s) => {
+      const b = document.createElement("button");
+      b.textContent = s.title;
+      b.dataset.id = s.id;
+      b.onclick = () => answer(s);
+      return b;
+    }));
+    lock(true);
+    hud();
+    drawTimer();
+    // 要在點擊事件裡直接呼叫，手機瀏覽器才肯出聲
+    player.loadVideoById({ videoId: song.id, startSeconds: song.start || 0 });
+  }
+
+  const lock = (on) => $("choices").querySelectorAll("button").forEach((b) => (b.disabled = on));
+  const hud = () => ($("hud").textContent = `${n + 1}／${queue.length} 題　${score} 分`);
+  const drawTimer = () => ($("timer").firstElementChild.style.transform = `scaleX(${q ? Math.max(0, 1 - q.elapsed / LIMIT) : 1})`);
+
+  function answer(choice) {
+    if (!q || q.done || !q.started) return;
+    q.done = true;
+    const ok = choice?.id === q.song.id;
+    let gain = 0;
+    if (ok) {
+      gain = Math.round(MAX - (MAX - MIN) * Math.min(1, q.elapsed / LIMIT)) + streak * STREAK;
+      streak++;
+    } else streak = 0;
+    score += gain;
+    log.push({ song: q.song, ok, gain, sec: q.elapsed });
+    $("choices").querySelectorAll("button").forEach((b) => {
+      if (b.dataset.id === q.song.id) b.classList.add("right");
+      else if (b.dataset.id === choice?.id) b.classList.add("wrong");
+    });
+    lock(true);
+    const bonus = ok && streak > 1 ? `，連對 ${streak} 題` : "";
+    $("msg").textContent = `${ok ? `答對了 +${gain}${bonus}` : choice ? "答錯了" : "時間到"}：${q.song.artist}〈${q.song.title}〉`;
+    $("next").textContent = n + 1 < queue.length ? "下一題" : "看成績";
+    body.classList.add("answered", "reveal");
+    body.classList.remove("spin");
+    hud();
+    $("next").focus({ preventScroll: true });
+  }
+
+  function next() {
+    if (!q?.done) return;
+    n++;
+    if (n < queue.length) ask(); else finish();
+  }
+
+  function finish() {
+    q = null;
+    player.stopVideo();
+    screen("end");
+    body.classList.remove("answered", "reveal", "spin");
+    $("hud").textContent = "";
+    const all = store.get("best", {}), old = all[bestKey()] || 0;
+    // 題目被迫減少時不列入最高分
+    const full = log.length === count;
+    if (full && score > old) store.set("best", { ...all, [bestKey()]: score });
+    $("total").textContent = score;
+    $("summary").textContent = `答對 ${log.filter((r) => r.ok).length}／${log.length} 題` + (full && score > old ? "，新的最高分！" : "");
+    $("log").replaceChildren(...log.map((r) => {
+      const li = document.createElement("li"), mark = document.createElement("span"), mid = document.createElement("span"),
+        a = document.createElement("a"), small = document.createElement("small"), pts = document.createElement("span");
+      mark.textContent = r.ok ? "○" : "✕";
+      a.href = "https://www.youtube.com/watch?v=" + r.song.id; a.target = "_blank"; a.rel = "noopener";
+      a.textContent = r.song.title;
+      small.textContent = `${r.song.artist}・${r.song.year}` + (r.ok ? `・${r.sec.toFixed(1)} 秒` : "");
+      mid.append(a, small);
+      pts.textContent = "+" + r.gain;
+      li.append(mark, mid, pts);
+      return li;
+    }));
+  }
+
+  function onError(e) {
+    if (!q || q.done) return;
+    console.warn("影片無法播放", q.song.title, q.song.id, "錯誤碼", e.data);
+    if (e.data === 153) { $("msg").textContent = "YouTube 不接受直接開檔案，請照 README 用網址開啟。"; return; }
+    broken.add(q.song.id);
+    const sub = spare.pop();
+    if (sub) queue[n] = sub; else queue.splice(n, 1);
+    if (n < queue.length) ask();
+    else if (log.length) finish();
+    else { screen("home"); q = null; $("best").textContent = "影片都播不出來，請檢查網路後重新整理。"; }
+  }
+
+  // 只有真的在出聲時才扣時間，緩衝和暫停都不算
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now(), dt = Math.min(1.2, (now - last) / 1000);
+    last = now;
+    if (!q || q.done) return;
+    const current = player.getVideoData?.()?.video_id === q.song.id;
+    const playing = state === 1 && current;
+    body.classList.toggle("spin", playing);
+    if (playing) {
+      if (!q.started) { q.started = true; lock(false); body.classList.remove("reveal"); $("msg").textContent = "這是哪首歌？"; }
+      else q.elapsed += dt;
+      drawTimer();
+      if (q.elapsed >= LIMIT) answer(null);
+    } else if (!q.started && now - q.loadedAt > START_WAIT) {
+      body.classList.add("reveal");
+      $("msg").textContent = "瀏覽器擋住了自動播放，請點一下影片開始。";
+    }
+  }, 100);
+
+  $("lists").replaceChildren(...window.LISTS.map((l) => {
+    const b = document.createElement("button");
+    b.dataset.list = l.key;
+    b.textContent = `${l.name}（${window.SONGS.filter(l.match).length} 首）`;
+    b.onclick = () => { list = l; store.set("list", l.key); showHome(); };
+    return b;
+  }));
+  document.querySelectorAll("[data-n]").forEach((b) => (b.onclick = () => { count = +b.dataset.n; store.set("count", count); showHome(); }));
+  $("start").onclick = startGame;
+  $("next").onclick = next;
+  $("again").onclick = () => { showHome(); screen("home"); };
+  addEventListener("keydown", (e) => {
+    if (body.dataset.screen === "play" && /^[1-4]$/.test(e.key)) $("choices").children[e.key - 1]?.click();
+  });
+  showHome();
+
+  if (location.protocol === "file:") {
+    $("start").textContent = "請照 README 用網址開啟";
+  } else {
+    window.onYouTubeIframeAPIReady = () => {
+      player = new YT.Player("player", {
+        width: "100%", height: "100%",
+        playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, origin: location.origin },
+        events: {
+          onReady() { $("start").disabled = false; $("start").textContent = "開始"; },
+          onStateChange(e) { state = e.data; },
+          onError,
+        },
+      });
+    };
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = () => ($("start").textContent = "連不上 YouTube，請重新整理");
+    document.head.append(s);
+  }
+}

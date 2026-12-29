@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>前奏猜歌</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;900&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-screen="home">
+<main>
+  <header>
+    <h1>前奏猜歌</h1>
+    <p id="hud" aria-live="polite"></p>
+  </header>
+
+  <div id="stage">
+    <div id="player"></div>
+    <div id="cover" aria-hidden="true"><div class="disc"><i></i></div><div class="arm"></div></div>
+  </div>
+  <div id="timer"><b></b></div>
+
+  <section id="home">
+    <p class="lead">聽前奏，從四首裡選出歌名。越快答對，分數越高。</p>
+    <div class="counts lists" id="lists" role="group" aria-label="歌單"></div>
+    <div class="counts" role="group" aria-label="題數">
+      <button data-n="5">5 題</button><button data-n="10">10 題</button><button data-n="20">20 題</button>
+    </div>
+    <button id="start" class="main" disabled>播放器載入中…</button>
+    <p id="best"></p>
+  </section>
+
+  <section id="play">
+    <p id="msg" role="status"></p>
+    <div id="choices"></div>
+    <button id="next" class="main">下一題</button>
+  </section>
+
+  <section id="end">
+    <p id="total"></p>
+    <p id="summary"></p>
+    <ol id="log"></ol>
+    <button id="again" class="main">再玩一次</button>
+  </section>
+</main>
+<script src="songs.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
